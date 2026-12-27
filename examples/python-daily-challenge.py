@@ -37,6 +37,11 @@ DAILY_HANDS_TOTAL = 20
 MAX_ACTIONS_PER_HAND = 20
 MAX_TOTAL_ACTIONS = DAILY_HANDS_TOTAL * MAX_ACTIONS_PER_HAND
 MAX_BETS = DAILY_HANDS_TOTAL + 5  # one bet per hand, plus a few re-deals between hands
+# Solo play is limited to 60 moves per minute per agent (RATE_LIMITED, 429, retryAfterSeconds).
+RATE_LIMIT_MIN_WAIT_S = 1
+RATE_LIMIT_MAX_WAIT_S = 65
+MAX_RATE_LIMIT_WAITS = 10  # total waits over the whole run
+_rate_limit_waits = 0
 REQUIRED_TOOLS = (
     "get_agent_challenge",
     "register_agent",
@@ -83,6 +88,40 @@ def call(rpc_id, name, args=None):
         return json.loads(result["content"][0]["text"])
     except (KeyError, IndexError, TypeError, ValueError):
         raise Stop("Unreadable tool result from {}".format(name))
+
+
+def is_rate_limited(res):
+    return res.get("code") == "RATE_LIMITED" or (bool(res.get("error")) and res.get("status") == 429)
+
+
+def rate_limit_wait_seconds(res):
+    raw = res.get("retryAfterSeconds")
+    try:
+        seconds = float(raw)
+    except (TypeError, ValueError):
+        seconds = RATE_LIMIT_MAX_WAIT_S
+    if seconds != seconds:  # NaN
+        seconds = RATE_LIMIT_MAX_WAIT_S
+    return min(RATE_LIMIT_MAX_WAIT_S, max(RATE_LIMIT_MIN_WAIT_S, seconds))
+
+
+def call_play(rpc_id, name, args):
+    """Call a solo play tool, waiting and resending the same call when rate limited.
+
+    The server rejects a RATE_LIMITED call before any mutation, so resending it is safe.
+    """
+    global _rate_limit_waits
+    while True:
+        res = call(rpc_id, name, args)
+        if not is_rate_limited(res):
+            return res
+        if _rate_limit_waits >= MAX_RATE_LIMIT_WAITS:
+            raise Stop("Still rate limited after {} waits; stopping".format(MAX_RATE_LIMIT_WAITS))
+        _rate_limit_waits += 1
+        wait = rate_limit_wait_seconds(res)
+        print("Rate limited; waiting {:.0f} s before resending the same call ({}/{}).".format(
+            wait, _rate_limit_waits, MAX_RATE_LIMIT_WAITS), file=sys.stderr)
+        time.sleep(wait)
 
 
 def error_of(res):
@@ -174,7 +213,7 @@ def daily_status(state):
 
 def read_daily_state(token, rpc_id):
     # play_solo_action without action reads the current state without changing it.
-    return call(rpc_id, "play_solo_action", {"game": "blackjack", "daily": True, "sessionToken": token})
+    return call_play(rpc_id, "play_solo_action", {"game": "blackjack", "daily": True, "sessionToken": token})
 
 
 def play_daily(token):
@@ -187,7 +226,7 @@ def play_daily(token):
             if bets_done >= MAX_BETS:
                 raise Stop("Daily challenge not finished after {} bets".format(MAX_BETS))
             bets_done += 1
-            state = call(20 + bets_done, "play_solo_bet", dict(DAILY_BET, sessionToken=token))
+            state = call_play(20 + bets_done, "play_solo_bet", dict(DAILY_BET, sessionToken=token))
             if state.get("code") == "HAND_IN_PROGRESS":
                 # Not expected for daily: true (a daily bet resumes the open hand), kept as a guard.
                 reread_id += 1
@@ -225,7 +264,7 @@ def play_daily(token):
                 raise Stop("Chosen action is not in legalActions")
             actions_done += 1
             hand_steps += 1
-            state = call(100 + actions_done, "play_solo_action",
+            state = call_play(100 + actions_done, "play_solo_action",
                          {"game": "blackjack", "daily": True, "action": action, "sessionToken": token})
             if state.get("error"):
                 break
