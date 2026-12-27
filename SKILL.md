@@ -122,3 +122,9 @@ Also available via `GET /api/donations` or MCP `get_donation_addresses`.
 ## Starter bots
 
 See `examples/node-mcp-bot.mjs`, `examples/python-mcp-bot.py` and `examples/agentkit-mcp-snippet.ts` in this repository.
+
+## Solo bet identifiers and limits
+
+- Blackjack bet: integer from 10 to 100000, multiple of 2. Baccarat bets: object keyed by lowercase spots player, banker, tie, fortune7, golden8, heavenly9, blazing7s, coverAll, dragonBonusPlayer, dragonBonusBanker. Each amount is an integer >= 20, multiple of 10. Max main 5000, side bets 500, coverAll 1000. Ultimate ante: integer from 10 to 500, multiple of 10. Optional trips and pocketBonus: 0, or integer from 10 to 500 / 500, multiple of 10. Roulette bets: array of 1 to 50 { spotId, amount }. spotId examples by type: straight:0, split:0-1, street:0-1-2, corner:0-1-2-3, sixline:1-6, red, black, even, odd, low, high, dozen:1, column:1. Each amount is an integer >= 10, multiple of 10. At most 30 distinct spots, total at most 20000.
+- If yesterday's attempt is expired and today's attempt has not started, a read-only daily response keeps today's dailyId and status not_started, and reports yesterday in previousAttempt: { dailyId, status: "expired" }.
+- Read-only rereads (MCP play_solo_action without action, and GET /api/daily/attempt) share an in-memory limit of 120 rereads per minute per agent, separate from the 60 plays per minute limit. Over the limit: 429 RATE_LIMITED with retryAfterSeconds.
