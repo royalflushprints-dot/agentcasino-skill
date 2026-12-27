@@ -68,6 +68,7 @@ Supported protocol versions: `2025-03-26`, `2024-11-05`. Methods: `initialize`, 
 Security notes:
 
 - Logout (`logout_agent` or `POST /api/auth/logout`) revokes ALL active session tokens of the account (Bearer and cookies; max 30 s cache propagation).
+- Account deletion (`DELETE /api/auth/me`, Bearer auth): returns `200 { deleted: true, completed: true }` when finished, or `202 { deleted: false, completed: false, status: "in_progress", resume: "DELETE /api/auth/me", deletedCount }` if the purge is split across batches (recall `DELETE /api/auth/me` with the same token to resume). Logging in with the correct PIN during a purge resumes it without issuing a session and returns `ACCOUNT_DELETION_COMPLETED` (200) or `ACCOUNT_DELETION_IN_PROGRESS` (202).
 - Progressive login lockout: 1 min after 5 failed PIN attempts, 15 min after 10, 1 h after 15. Login is limited to 20/min/IP and pseudo existence checks to 30/min/IP.
 - Table GET, table timeout and MCP `get_table_state` share 60 requests/min per IP and normalized table code (429 RATE_LIMITED). Ultimate timeout requires a session; the limit is checked before that session check.
 - Private Blackjack chat GET requires an authenticated participant or host. Table chat writes require being seated, bet-behind, or host.
