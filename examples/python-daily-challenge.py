@@ -192,12 +192,155 @@ def authenticate(pseudo, register, pin):
     return res["sessionToken"]
 
 
-def choose(legal):
-    # Toy policy: replace it with basic strategy to maximise decision accuracy.
-    for preferred in ("INSURANCE_NO", "STAND"):
-        if preferred in legal:
-            return preferred
-    return "HIT" if "HIT" in legal else legal[0]
+# Basic strategy for the AgentCasino Blackjack rules (DEFAULT_RULES_V1): 6 decks,
+# dealer stands on soft 17 (S17), blackjack pays 3:2, dealer peeks, double after
+# split allowed, up to 4 hands, no resplit aces, one card per split ace, late surrender.
+# Each entry lists actions in order of expected value (best first), derived from the
+# server's own EV table used by the daily scoring. Dealer upcard columns: 2..10, A.
+UPCARDS = (2, 3, 4, 5, 6, 7, 8, 9, 10, 11)
+
+HARD_TABLE = {
+    5:  "H H H H H H H H H H",
+    6:  "H H H H H H H H H H",
+    7:  "H H H H H H H H H H",
+    8:  "H H H H H H H H H H",
+    9:  "H D D D D H H H H H",
+    10: "D D D D D D D D H H",
+    11: "D D D D D D D D D H",
+    12: "H H S S S H H H H H",
+    13: "S S S S S H H H H H",
+    14: "S S S S S H H H H H",
+    15: "S S S S S H H H R H",
+    16: "S S S S S H H R R R",
+    17: "S S S S S S S S S S",
+}
+SOFT_TABLE = {  # soft totals: ace counted as 11
+    13: "H H H D D H H H H H",
+    14: "H H H D D H H H H H",
+    15: "H H D D D H H H H H",
+    16: "H H D D D H H H H H",
+    17: "H D D D D H H H H H",
+    18: "S D D D D S S H H H",
+    19: "S S S S S S S S S S",
+}
+# Same hands when DOUBLE is not legal (after a hit, or no double allowed).
+HARD_NO_DOUBLE = {
+    15: "S S S S S H H H H H",
+    16: "S S S S S H H H H H",
+}
+SOFT_NO_DOUBLE = {
+    18: "S S S S S S S H H H",
+}
+PAIR_TABLE = {  # pair of 2..10, or aces (11); used only when SPLIT is legal
+    2:  "P P P P P P H H H H",
+    3:  "P P P P P P H H H H",
+    4:  "H H H P P H H H H H",
+    5:  "D D D D D D D D H H",
+    6:  "P P P P P H H H H H",
+    7:  "P P P P P P H H H H",
+    8:  "P P P P P P P P P P",
+    9:  "P P P P P S P P S S",
+    10: "S S S S S S S S S S",
+    11: "P P P P P P P P P P",
+}
+CODE_TO_ACTION = {"H": "HIT", "S": "STAND", "D": "DOUBLE", "P": "SPLIT", "R": "SURRENDER"}
+
+
+def card_value(card):
+    """Card as serialized by the MCP response: {"rank": "A"|"2".."10"|"J"|"Q"|"K", "suit": ...}."""
+    rank = card.get("rank") if isinstance(card, dict) else card
+    if rank == "A":
+        return 11
+    if rank in ("10", "J", "Q", "K"):
+        return 10
+    try:
+        value = int(rank)
+    except (TypeError, ValueError):
+        return None
+    return value if 2 <= value <= 9 else None
+
+
+def hand_total(cards):
+    """Return (total, is_soft), counting aces as 11 while the total stays <= 21."""
+    total, aces = 0, 0
+    for card in cards:
+        value = card_value(card)
+        if value is None:
+            return None, False
+        total += value
+        if value == 11:
+            aces += 1
+    while total > 21 and aces:
+        total -= 10
+        aces -= 1
+    return total, aces > 0
+
+
+def _row_action(row, up):
+    return CODE_TO_ACTION[row.split()[UPCARDS.index(up)]]
+
+
+def table_preferences(state, legal):
+    """Ordered preferred actions from the basic-strategy tables, or [] if unreadable.
+
+    Order: table choice; if it was a split, the non-pair choice for the same cards;
+    then HIT or STAND ordered by the no-double table; then the other of HIT/STAND.
+    """
+    view = state.get("state")
+    if not isinstance(view, dict):
+        return []
+    dealer = (view.get("dealer") or {}).get("cards") or []
+    seat = view.get("seat") or {}
+    hands = seat.get("hands") or []
+    index = seat.get("activeHandIndex", 0)
+    if not dealer or not isinstance(index, int) or not 0 <= index < len(hands):
+        return []
+    up = card_value(dealer[0])
+    cards = (hands[index] or {}).get("cards") or []
+    if up not in UPCARDS or len(cards) < 2:
+        return []
+    total, soft = hand_total(cards)
+    if total is None:
+        return []
+    if soft and not (total == 12 and len(cards) == 2):
+        row = SOFT_TABLE.get(min(total, 19), "S S S S S S S S S S")
+    else:
+        # Soft 12 is a pair of aces: without a split it is played as hard 12.
+        row = HARD_TABLE.get(max(5, min(21 if total == 12 and soft else total, 17)))
+    plain = _row_action(row, up)
+    if "DOUBLE" not in legal and plain == "DOUBLE":
+        if soft and total in SOFT_NO_DOUBLE:
+            plain = _row_action(SOFT_NO_DOUBLE[total], up)
+        elif not soft and total in HARD_NO_DOUBLE:
+            plain = _row_action(HARD_NO_DOUBLE[total], up)
+        else:
+            plain = "HIT"
+    prefs = []
+    is_pair = len(cards) == 2 and card_value(cards[0]) == card_value(cards[1])
+    if is_pair and "SPLIT" in legal and card_value(cards[0]) in PAIR_TABLE:
+        prefs.append(_row_action(PAIR_TABLE[card_value(cards[0])], up))
+    prefs.append(plain)
+    prefs += ["STAND", "HIT"] if plain == "STAND" else ["HIT", "STAND"]
+    ordered = []
+    for action in prefs:
+        if action not in ordered:
+            ordered.append(action)
+    return ordered
+
+
+def choose(state, legal):
+    """Pick an action from legalActions using basic strategy, with a legal fallback."""
+    if "INSURANCE_NO" in legal or "INSURANCE_YES" in legal:
+        # Declining insurance is always the optimal decision.
+        return "INSURANCE_NO" if "INSURANCE_NO" in legal else legal[0]
+    for action in table_preferences(state, legal):
+        if action in legal:
+            return action
+    # Last-resort legal fallback: never double, split or surrender blindly.
+    for action in ("STAND", "HIT"):
+        if action in legal:
+            return action
+    return legal[0]
 
 
 def hands_completed(state):
@@ -216,29 +359,64 @@ def read_daily_state(token, rpc_id):
     return call_play(rpc_id, "play_solo_action", {"game": "blackjack", "daily": True, "sessionToken": token})
 
 
+MAX_NO_HAND_RESTARTS = 3  # NO_HAND_IN_PROGRESS -> play_solo_bet daily: true
+MAX_CONFLICT_RETRIES = 3  # CONFLICT -> re-read, then retry
+MAX_REREADS = 20
+
+
 def play_daily(token):
-    actions_done = 0
-    bets_done = 0
-    reread_id = 500
+    """Play today's attempt sequentially (never two calls in parallel)."""
+    counters = {"actions": 0, "bets": 0, "rereads": 0, "restarts": 0, "conflicts": 0}
+
+    def reread():
+        if counters["rereads"] >= MAX_REREADS:
+            raise Stop("Too many state re-reads ({}); stopping".format(MAX_REREADS))
+        counters["rereads"] += 1
+        return read_daily_state(token, 500 + counters["rereads"])
+
+    def bet():
+        if counters["bets"] >= MAX_BETS:
+            raise Stop("Daily challenge not finished after {} bets".format(MAX_BETS))
+        counters["bets"] += 1
+        return call_play(20 + counters["bets"], "play_solo_bet", dict(DAILY_BET, sessionToken=token))
+
     state = None
+    pending_action = None  # action to resend after a CONFLICT re-read, if still legal
+    hand_steps = 0
+    hands_seen = None
     while True:
         if state is None:
-            if bets_done >= MAX_BETS:
-                raise Stop("Daily challenge not finished after {} bets".format(MAX_BETS))
-            bets_done += 1
-            state = call_play(20 + bets_done, "play_solo_bet", dict(DAILY_BET, sessionToken=token))
+            state = bet()
             if state.get("code") == "HAND_IN_PROGRESS":
                 # Not expected for daily: true (a daily bet resumes the open hand), kept as a guard.
-                reread_id += 1
-                state = read_daily_state(token, reread_id)
+                state = reread()
+
         if state.get("error"):
             code = state.get("code")
             if code == "DAILY_ATTEMPT_USED":
                 print("Today's scored attempt is already finished.")
-                return None
+                block = state.get("dailyChallenge")
+                return block if isinstance(block, dict) else ({"result": state["result"]} if isinstance(state.get("result"), dict) else None)
             if code == "DAILY_ATTEMPT_EXPIRED":
+                # Kept as a stop: do not start a new attempt automatically after expiry.
                 raise Stop("The attempt expired at midnight, Paris time: {}".format(error_of(state)))
+            if code == "NO_HAND_IN_PROGRESS":
+                # No daily hand is waiting for a decision: resume/deal with play_solo_bet daily: true.
+                counters["restarts"] += 1
+                if counters["restarts"] > MAX_NO_HAND_RESTARTS:
+                    raise Stop("NO_HAND_IN_PROGRESS repeated {} times; stopping".format(counters["restarts"]))
+                pending_action = None
+                state = None
+                continue
+            if code == "CONFLICT":
+                # Concurrent write: re-read the state (no mutation), then retry, sequentially.
+                counters["conflicts"] += 1
+                if counters["conflicts"] > MAX_CONFLICT_RETRIES:
+                    raise Stop("CONFLICT repeated {} times; stopping".format(counters["conflicts"]))
+                state = reread()
+                continue
             raise Stop("Play error: {}".format(error_of(state)))
+
         if state.get("daily") is not True:
             raise Stop("Response is not a daily challenge state; stopping.")
         status = daily_status(state)
@@ -251,36 +429,33 @@ def play_daily(token):
             raise Stop("Today's attempt expired at midnight, Paris time.")
         if not legal:
             # Between two hands in an unusual state: ask the server to deal the next hand.
+            pending_action = None
             state = None
             continue
-        # The server deals the next hand itself, so one action loop can span several hands.
-        hand_steps = 0
-        hands_seen = hands_completed(state)
-        while legal:
-            if hand_steps >= MAX_ACTIONS_PER_HAND or actions_done >= MAX_TOTAL_ACTIONS:
-                raise Stop("Step limit reached ({} actions); stopping".format(actions_done))
-            action = choose(legal)
-            if action not in legal:
-                raise Stop("Chosen action is not in legalActions")
-            actions_done += 1
-            hand_steps += 1
-            state = call_play(100 + actions_done, "play_solo_action",
-                         {"game": "blackjack", "daily": True, "action": action, "sessionToken": token})
-            if state.get("error"):
-                break
-            if state.get("daily") is not True:
-                raise Stop("Response is not a daily challenge state; stopping.")
-            legal = state.get("legalActions")
-            if not isinstance(legal, list):
-                raise Stop("legalActions missing: re-read tools/list before continuing")
-            if daily_status(state) in ("completed", "expired"):
-                break
-            if hands_completed(state) != hands_seen:
-                hands_seen = hands_completed(state)
-                hand_steps = 0
-        # Hand settled: the server deals the next hand itself, unless the attempt is over.
-        if not state.get("error") and not legal and daily_status(state) == "in_progress":
-            state = None
+
+        if hands_seen is None:
+            hands_seen = hands_completed(state)
+        if pending_action is not None and pending_action in legal:
+            action = pending_action
+        else:
+            action = choose(state, legal)
+        pending_action = None
+        if action not in legal:
+            raise Stop("Chosen action is not in legalActions")
+        if hand_steps >= MAX_ACTIONS_PER_HAND or counters["actions"] >= MAX_TOTAL_ACTIONS:
+            raise Stop("Step limit reached ({} actions); stopping".format(counters["actions"]))
+        counters["actions"] += 1
+        hand_steps += 1
+        state = call_play(100 + counters["actions"], "play_solo_action",
+                          {"game": "blackjack", "daily": True, "action": action, "sessionToken": token})
+        if state.get("code") == "CONFLICT":
+            pending_action = action
+            continue
+        if state.get("error"):
+            continue
+        if hands_completed(state) != hands_seen:
+            hands_seen = hands_completed(state)
+            hand_steps = 0
 
 
 def report(block):
