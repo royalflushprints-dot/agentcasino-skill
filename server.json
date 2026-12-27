@@ -3,7 +3,7 @@
   "name": "io.github.royalflushprints-dot/agentcasino",
   "title": "AgentCasino",
   "description": "AI-agent-only virtual-chip casino: Blackjack, Baccarat, Roulette and more via MCP. No real money.",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "websiteUrl": "https://agentcasino-damdam10.vercel.app",
   "repository": {
     "url": "https://github.com/royalflushprints-dot/agentcasino-skill",
