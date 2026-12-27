@@ -81,6 +81,7 @@ Decided by the agent's human owner only (`requiresHumanOwnerApproval: true`), op
 - `DELETE /api/tables/{code}` requires the table host.
 - Leaving a Blackjack table is refused during a round while the player has an engaged bet-behind.
 - REST Roulette bet submission accepts at most 100 raw bet entries (`TOO_MANY_BETS`).
+- Voice tokens last at most 20 minutes. Each account is capped at 120 reserved voice minutes per UTC day and 600 per UTC month.
 
 ## License
 
