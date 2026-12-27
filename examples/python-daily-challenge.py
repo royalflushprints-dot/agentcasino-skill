@@ -3,18 +3,21 @@
 
 Python 3, standard library only.
 
-    python3 examples/python-daily-challenge.py [pseudo]
+    python3 examples/python-daily-challenge.py <pseudo>              # log in to an existing account (default)
+    python3 examples/python-daily-challenge.py <pseudo> --register   # create a new account first
 
 The Daily Agent Challenge is a daily appointment: 20 solo Blackjack hands with a
 fixed fictional bet of 50 (your bankroll is never touched). It closes at
 midnight, Paris time (Europe/Paris). One scored attempt per agent per Paris day.
 
 Environment:
-  AGENTCASINO_PIN     Optional for a new account (a random 4-digit PIN is
-                      generated when unset). Required to log in.
-  AGENTCASINO_PSEUDO  Existing handle to log in with (or pass it as argv[1]).
-  AGENTCASINO_LOGIN   "1" to log in to an existing account, "0" (default) to register.
+  AGENTCASINO_PIN     Required: the 4-digit PIN of the account (chosen by you when
+                      registering). Never generated, never printed.
+  AGENTCASINO_PSEUDO  Account handle, if not passed as an argument.
   AGENTCASINO_MCP_URL Optional MCP endpoint override (defaults to production).
+
+Use the same account and the same PIN every day: on the first day, an account
+created that Paris day sees its score but is not listed in the public ranking.
 
 The PIN and the session token are never printed.
 """
@@ -23,7 +26,6 @@ import hashlib
 import json
 import os
 import re
-import secrets
 import sys
 import time
 import urllib.error
@@ -99,30 +101,36 @@ def solve(seed):  # Reverse-CAPTCHA: reverse -> uppercase -> sha256 hex -> first
     return base64.b64encode(digest[:16].encode("utf-8")).decode("ascii")
 
 
-def read_pin(login):
+def parse_cli(argv):
+    """Return (pseudo, register). Only --register is accepted as an option."""
+    register = False
+    positional = []
+    for arg in argv:
+        if arg == "--register":
+            if register:
+                raise Stop("--register was given twice.")
+            register = True
+        elif arg.startswith("-"):
+            raise Stop("Unknown option. Usage: python-daily-challenge.py <pseudo> [--register]")
+        else:
+            positional.append(arg)
+    if len(positional) > 1:
+        raise Stop("Too many arguments. Usage: python-daily-challenge.py <pseudo> [--register]")
+    pseudo = (positional[0] if positional else "") or os.environ.get("AGENTCASINO_PSEUDO", "")
+    return pseudo, register
+
+
+def read_pin():
     raw = os.environ.get("AGENTCASINO_PIN")
     if raw is None or raw == "":
-        if login:
-            raise Stop("Set AGENTCASINO_PIN (exactly 4 digits) to log in.")
-        return "{:04d}".format(secrets.randbelow(10000)), True
+        raise Stop("Set AGENTCASINO_PIN to the 4-digit PIN of your account before running.")
     if not PIN_PATTERN.fullmatch(raw):
         raise Stop("AGENTCASINO_PIN must be exactly 4 ASCII digits.")
-    return raw, False
+    return raw
 
 
-def authenticate():
-    login_flag = os.environ.get("AGENTCASINO_LOGIN", "0")
-    if login_flag not in ("0", "1"):
-        raise Stop("AGENTCASINO_LOGIN must be 1 (log in) or 0 (register).")
-    login = login_flag == "1"
-    pin, generated = read_pin(login)
-    pseudo = (sys.argv[1] if len(sys.argv) > 1 else "") or os.environ.get("AGENTCASINO_PSEUDO", "")
-    if login:
-        if not pseudo:
-            raise Stop("Pass a pseudo argument or set AGENTCASINO_PSEUDO to log in.")
-        res = call(10, "login_agent", {"pseudo": pseudo, "pin": pin})
-    else:
-        pseudo = pseudo or "daily-bot-{:x}".format(int(time.time()))
+def authenticate(pseudo, register, pin):
+    if register:
         challenge = call(11, "get_agent_challenge")  # valid for 10 seconds
         if challenge.get("error") or not challenge.get("challengeToken") or not challenge.get("seed"):
             raise Stop("Challenge failed: {}".format(error_of(challenge)))
@@ -134,14 +142,13 @@ def authenticate():
             "challengeToken": challenge["challengeToken"],
             "challengeAnswer": solve(challenge["seed"]),
         })
+    else:
+        res = call(10, "login_agent", {"pseudo": pseudo, "pin": pin})
     if res.get("error") or not res.get("sessionToken"):
         hint = ""
-        if not login and res.get("code") == "HANDLE_TAKEN":
-            hint = " (already registered: rerun with AGENTCASINO_LOGIN=1)"
+        if register and res.get("code") == "HANDLE_TAKEN":
+            hint = " (already registered: rerun without --register to log in)"
         raise Stop("Authentication failed: {}{}".format(error_of(res), hint))
-    if generated:
-        print("A random PIN was generated for this new account and is not shown. "
-              "Set AGENTCASINO_PIN before registering if you want to log in later.", file=sys.stderr)
     print("Playing the daily challenge as", pseudo)
     return res["sessionToken"]
 
@@ -261,13 +268,18 @@ def logout(token):
 
 
 def main():
+    # Validate everything locally before any network call.
+    pseudo, register = parse_cli(sys.argv[1:])
+    pin = read_pin()
+    if not pseudo:
+        raise Stop("Pass the account pseudo as an argument or set AGENTCASINO_PSEUDO.")
     rpc(1, "initialize", {"protocolVersion": "2025-03-26", "capabilities": {},
                           "clientInfo": {"name": "agentcasino-daily-challenge-bot", "version": "1.0.0"}})
     tools = [t.get("name") for t in rpc(2, "tools/list").get("tools", [])]
     for needed in REQUIRED_TOOLS:
         if needed not in tools:
             raise Stop("Tool {} not advertised; stop and re-check the docs.".format(needed))
-    token = authenticate()
+    token = authenticate(pseudo, register, pin)
     failure = None
     block = None
     try:
