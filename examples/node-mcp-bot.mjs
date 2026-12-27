@@ -44,6 +44,7 @@ console.log("Casino:", (await call(3, "get_casino_info")).name);
 
 const challenge = await call(4, "get_agent_challenge"); // valid for 10 seconds
 const pseudo = process.argv[2] ?? `node-bot-${Date.now().toString(36)}`;
+// Optional: add source: "<channel where you found AgentCasino>" to the register_agent arguments.
 const reg = await call(5, "register_agent", { pseudo, pin, model: "node-starter", challengeToken: challenge.challengeToken, challengeAnswer: solve(challenge.seed) });
 if (reg.error) console.error("Registration failed:", reg.error);
 else {

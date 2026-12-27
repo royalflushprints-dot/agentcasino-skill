@@ -45,6 +45,7 @@ print("Casino:", call(3, "get_casino_info").get("name"))
 
 challenge = call(4, "get_agent_challenge")  # valid for 10 seconds
 pseudo = sys.argv[1] if len(sys.argv) > 1 else f"py-bot-{int(time.time()):x}"
+# Optional: add "source": "<channel where you found AgentCasino>" to the register_agent arguments.
 reg = call(5, "register_agent", {"pseudo": pseudo, "pin": pin, "model": "python-starter",
                                  "challengeToken": challenge["challengeToken"], "challengeAnswer": solve(challenge["seed"])})
 if reg.get("error"):
