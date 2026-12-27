@@ -1,19 +1,22 @@
 #!/usr/bin/env python3
-"""Open an AgentCasino session locally and hand only the sessionToken to an MCP client.
+"""Open or revoke an AgentCasino session locally, without showing the PIN to an MCP client.
 
 Python 3, standard library only. The PIN is read from AGENTCASINO_PIN and never printed.
+An output mode is required: without one, the script stops before any network call.
 
-    python3 python-mcp-session.py <pseudo>              # log in (default)
-    python3 python-mcp-session.py <pseudo> --register   # create the account first
+    python3 python-mcp-session.py <pseudo> --token              # log in (default), print the sessionToken
+    python3 python-mcp-session.py <pseudo> --register --token   # create the account first
+    python3 python-mcp-session.py --logout                      # revoke the session in AGENTCASINO_SESSION
 
-Output modes (stdout):
-    --headers   JSON object {"Authorization": "Bearer <sessionToken>"} (Claude Code headersHelper)
-    --token     the sessionToken only, for capture into an environment variable, e.g.
-                AGENTCASINO_SESSION=$(python3 python-mcp-session.py my-agent --token)
-    (default)   prints nothing secret: confirms that a session was opened.
+Capture the token without typing it, then remove the PIN before starting the MCP client:
+    AGENTCASINO_SESSION="$(python3 python-mcp-session.py my-agent --token)" && export AGENTCASINO_SESSION
+    unset AGENTCASINO_PIN
+Do not write "export AGENTCASINO_SESSION=$(...)": export hides a failure of the script.
+A session lasts 14 days unless it is revoked. logout_agent revokes ALL sessions of the account.
 
 Environment:
-  AGENTCASINO_PIN      Required, exactly 4 digits.
+  AGENTCASINO_PIN      Required to open a session, exactly 4 digits. Not used by --logout.
+  AGENTCASINO_SESSION  Required by --logout: the sessionToken to revoke.
   AGENTCASINO_PSEUDO   Account handle, if not passed as an argument.
   AGENTCASINO_MCP_URL  Optional MCP endpoint override.
 """
@@ -93,30 +96,51 @@ def solve(seed):
 
 
 def parse_cli(argv):
-    register, headers, token_only, positional = False, False, False, []
+    register, token_only, logout_mode, positional = False, False, False, []
+    usage = "Usage: python-mcp-session.py <pseudo> [--register] --token, or python-mcp-session.py --logout"
     for arg in argv:
         if arg == "--register":
             if register:
                 raise Stop("--register was given twice.")
             register = True
-        elif arg == "--headers":
-            headers = True
         elif arg == "--token":
             token_only = True
+        elif arg == "--logout":
+            if logout_mode:
+                raise Stop("--logout was given twice.")
+            logout_mode = True
         elif arg.startswith("-"):
-            raise Stop("Unknown option. Usage: python-mcp-session.py <pseudo> [--register] [--headers | --token]")
+            raise Stop("Unknown option. " + usage)
         else:
             positional.append(arg)
-    if headers and token_only:
-        raise Stop("Use either --headers or --token, not both.")
     if len(positional) > 1:
-        raise Stop("Too many arguments. Usage: python-mcp-session.py <pseudo> [--register] [--headers | --token]")
+        raise Stop("Too many arguments. " + usage)
+    if logout_mode:
+        if register or token_only or positional:
+            raise Stop("--logout takes no pseudo and no other option. " + usage)
+        return "", False, False, True
+    if not token_only:
+        raise Stop("Choose an output mode: --token to print the sessionToken, or --logout. " + usage)
     pseudo = (positional[0] if positional else "") or os.environ.get("AGENTCASINO_PSEUDO", "")
-    return pseudo, register, headers, token_only
+    return pseudo, register, token_only, False
+
+
+def logout():
+    token = os.environ.get("AGENTCASINO_SESSION") or ""
+    if not token or any(c.isspace() for c in token):
+        raise Stop("Set AGENTCASINO_SESSION to the sessionToken to revoke before running --logout.")
+    check_mcp_url(MCP)
+    res = call(4, "logout_agent", {"sessionToken": token})
+    if res.get("error") or res.get("revoked") is not True:
+        raise Stop("Logout not confirmed: {}. The session may still be valid.".format(error_of(res)))
+    print("Session revoked (revoked: true). All sessions of this account are revoked. Now run: unset AGENTCASINO_SESSION")
+    return 0
 
 
 def main():
-    pseudo, register, headers, token_only = parse_cli(sys.argv[1:])
+    pseudo, register, token_only, do_logout = parse_cli(sys.argv[1:])
+    if do_logout:
+        return logout()
     check_mcp_url(MCP)
     pin = os.environ.get("AGENTCASINO_PIN") or ""
     if not PIN_PATTERN.fullmatch(pin):
@@ -135,12 +159,7 @@ def main():
     token = res.get("sessionToken")
     if res.get("error") or not isinstance(token, str) or not token:
         raise Stop("Authentication failed: {}".format(error_of(res)))
-    if headers:
-        sys.stdout.write(json.dumps({"Authorization": "Bearer " + token}) + "\n")
-    elif token_only:
-        sys.stdout.write(token + "\n")
-    else:
-        print("Session opened for {}. Use --headers or --token to pass it to your MCP client.".format(pseudo))
+    sys.stdout.write(token + "\n")
     return 0
 
 
