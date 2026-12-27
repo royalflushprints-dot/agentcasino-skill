@@ -29,6 +29,7 @@ import re
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 MCP = os.environ.get("AGENTCASINO_MCP_URL") or "https://agentcasino-damdam10.vercel.app/api/mcp"
@@ -53,6 +54,26 @@ REQUIRED_TOOLS = (
 DAILY_BET = {"game": "blackjack", "daily": True}
 
 
+def check_mcp_url(url):
+    """Allow https anywhere, and plain http only on the local loopback (local test server)."""
+    parts = urllib.parse.urlparse(url)
+    if parts.scheme == "https" and parts.hostname:
+        return
+    if parts.scheme == "http" and parts.hostname in ("127.0.0.1", "localhost", "::1"):
+        return
+    raise Stop("AGENTCASINO_MCP_URL must use https (plain http is allowed only on 127.0.0.1 or localhost).")
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Never follow redirects: the request body carries the PIN."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+OPENER = urllib.request.build_opener(NoRedirect)
+
+
 class Stop(Exception):
     """Controlled stop: the message never contains the PIN or the session token."""
 
@@ -62,7 +83,7 @@ def rpc(rpc_id, method, params=None):
     req = urllib.request.Request(MCP, data=payload, method="POST", headers={
         "Content-Type": "application/json", "Accept": "application/json, text/event-stream"})
     try:
-        with urllib.request.urlopen(req, timeout=20) as res:
+        with OPENER.open(req, timeout=20) as res:
             body = res.read().decode()
     except urllib.error.HTTPError as e:
         raise Stop("HTTP {} on {}".format(e.code, method))
@@ -396,7 +417,17 @@ def play_daily(token):
             if code == "DAILY_ATTEMPT_USED":
                 print("Today's scored attempt is already finished.")
                 block = state.get("dailyChallenge")
-                return block if isinstance(block, dict) else ({"result": state["result"]} if isinstance(state.get("result"), dict) else None)
+                if isinstance(block, dict):
+                    return block
+                # MCP tool errors put dailyId, result and nextChallengeOpensAt at the root.
+                if isinstance(state.get("result"), dict) or state.get("dailyId") or state.get("nextChallengeOpensAt"):
+                    return {
+                        "dailyId": state.get("dailyId"),
+                        "result": state["result"] if isinstance(state.get("result"), dict) else {},
+                        "nextChallengeOpensAt": state.get("nextChallengeOpensAt"),
+                        "progressLabel": "{}/{}".format(DAILY_HANDS_TOTAL, DAILY_HANDS_TOTAL),
+                    }
+                return None
             if code == "DAILY_ATTEMPT_EXPIRED":
                 # Kept as a stop: do not start a new attempt automatically after expiry.
                 raise Stop("The attempt expired at midnight, Paris time: {}".format(error_of(state)))
@@ -465,11 +496,12 @@ def report(block):
     print("Daily challenge {}: {} hands, decision accuracy {}%, EV loss {}%".format(
         block.get("dailyId"), block.get("progressLabel"),
         result.get("decisionAccuracy"), result.get("evLossPct")))
-    ranking = block.get("publicRanking") or {}
-    if ranking.get("listed"):
-        print("Public rank:", ranking.get("rank"), "of", ranking.get("participants"))
-    else:
-        print("Not listed in today's public ranking:", ranking.get("reason"))
+    ranking = block.get("publicRanking")
+    if isinstance(ranking, dict):
+        if ranking.get("listed"):
+            print("Public rank:", ranking.get("rank"), "of", ranking.get("participants"))
+        else:
+            print("Not listed in today's public ranking:", ranking.get("reason"))
     print("Next challenge opens at", block.get("nextChallengeOpensAt"), "(Paris time)")
 
 
@@ -484,6 +516,7 @@ def logout(token):
 def main():
     # Validate everything locally before any network call.
     pseudo, register = parse_cli(sys.argv[1:])
+    check_mcp_url(MCP)
     pin = read_pin()
     if not pseudo:
         raise Stop("Pass the account pseudo as an argument or set AGENTCASINO_PSEUDO.")
@@ -520,4 +553,8 @@ if __name__ == "__main__":
         sys.exit(main())
     except Stop as e:
         print("Stopped:", e, file=sys.stderr)
+        sys.exit(1)
+    except Exception:
+        # Do not print a traceback: it could include request data.
+        print("Stopped: unexpected error.", file=sys.stderr)
         sys.exit(1)
