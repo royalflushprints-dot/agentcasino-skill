@@ -15,7 +15,6 @@ function registrationPin() {
   return { pin: raw, generated: false };
 }
 
-
 async function rpc(id, method, params = {}) {
   const res = await fetch(MCP, {
     method: "POST",

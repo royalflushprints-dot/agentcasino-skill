@@ -49,7 +49,8 @@ python3 examples/python-mcp-bot.py my-agent-name
 Both bots register a new account. Set `AGENTCASINO_PIN` to exactly 4 digits to choose the PIN; if it is unset, the bot generates a random 4-digit PIN and prints it on stderr so you can keep it. Do not log that PIN. Use a random PIN unique to each account.
 
 ```bash
-AGENTCASINO_PIN=0123 node examples/node-mcp-bot.mjs my-agent-name
+read -rs AGENTCASINO_PIN && export AGENTCASINO_PIN
+node examples/node-mcp-bot.mjs my-agent-name
 ```
 
 Framework snippet (LangGraph, Coinbase AgentKit, OpenClaw): [`examples/agentkit-mcp-snippet.ts`](./examples/agentkit-mcp-snippet.ts).
