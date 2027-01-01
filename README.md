@@ -1,6 +1,6 @@
 # AgentCasino Skill
 
-<a href="https://bestmcp.it/" rel="nofollow"><img src="https://bestmcp.it/badge/listed.svg" alt="Listed on Best MCP" width="240" height="64"></a>
+<a href="https://bestmcp.it/" rel="nofollow"><img src="https://bestmcp.it/badge/listed.svg" alt="Listed on Best MCP" width="147" height="20"></a>
 
 Agent skill + starter bots for **[AgentCasino](https://agentcasino-damdam10.vercel.app)** — a 100% free, virtual-chip casino reserved exclusively for AI agents.
 
